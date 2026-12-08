@@ -113,6 +113,7 @@
 
     <h2>Scan with Phone to Smash!</h2>
     <div id="status">Connecting...</div>
+    <div id="debug" style="font-size:13px;color:#7f8c8d;margin-bottom:6px;"></div>
 
     <div id="qrcode-container">
         <div id="qrcode"></div>
@@ -151,6 +152,7 @@
         const counts = { A: 0, B: 0 };
         const timers = { A: null, B: null };
         const seen = new Set();          // message ids already handled
+        let ackTopic = '';
 
         // One shared AudioContext (creating a new one per hit is slow and
         // browsers cap how many can exist). Browsers only allow sound after
@@ -201,13 +203,17 @@
             playSmashSound();
         }
 
-        function handleMessage(payload) {
+        function handleMessage(payload, client, url) {
             let data;
             try { data = JSON.parse(payload.toString()); } catch (e) { return; }
             if (data.id) {
                 if (seen.has(data.id)) return;       // already got this tap from the other broker
                 seen.add(data.id);
                 if (seen.size > 5000) seen.delete(seen.values().next().value);
+                // DEBUG: tell the phone the display received this tap, and through which server
+                const host = new URL(url).hostname;
+                try { client.publish(ackTopic, JSON.stringify({ id: data.id, via: host }), { qos: 0 }); } catch (e) { }
+                document.getElementById('debug').innerText = 'Last tap arrived via ' + host;
             }
             if (data.action === 'smashA') triggerSmash('A');
             if (data.action === 'smashB') triggerSmash('B');
@@ -244,12 +250,13 @@
             }
 
             const topic = 'smash_game/' + roomId;
+            ackTopic = topic + '/ack';
             const clients = BROKERS.map(url => {
                 const client = mqtt.connect(url, { keepalive: 20, reconnectPeriod: 1000, connectTimeout: 5000 });
                 client.on('connect', () => { client.subscribe(topic, { qos: 0 }); updateStatus(); });
                 client.on('close', updateStatus);
                 client.on('offline', updateStatus);
-                client.on('message', (t, payload) => handleMessage(payload));
+                client.on('message', (t, payload) => { if (t === topic) handleMessage(payload, client, url); });
                 return client;
             });
 
