@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smash Controller</title>
+    <script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            background: #2c3e50;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        h2 {
+            color: white;
+            margin-bottom: 5px;
+        }
+
+        #status {
+            color: #f1c40f;
+            margin-bottom: 10px;
+            font-size: 16px;
+            text-align: center;
+            padding: 0 20px;
+            font-weight: bold;
+        }
+
+        #latency {
+            color: #bdc3c7;
+            font-size: 13px;
+            margin-bottom: 4px;
+        }
+
+        #room-info {
+            color: #bdc3c7;
+            font-size: 13px;
+            margin-bottom: 25px;
+        }
+
+        button {
+            width: 85%;
+            padding: 24px;
+            margin: 12px;
+            font-size: 22px;
+            font-weight: bold;
+            color: white;
+            border: none;
+            border-radius: 16px;
+            cursor: pointer;
+            box-shadow: 0 6px 15px rgba(0, 0, 0, 0.3);
+            touch-action: manipulation;
+        }
+
+        .btn-a {
+            background: #1e88e5;
+        }
+
+        .btn-b {
+            background: #e53935;
+        }
+
+        button:active {
+            transform: scale(0.92);
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>Hammer Controller</h2>
+    <div id="status">Connecting...</div>
+    <div id="latency"></div>
+    <div id="room-info"></div>
+
+    <button type="button" class="btn-a" id="btnA">🔨 Smash Kingfisher!</button>
+    <button type="button" class="btn-b" id="btnB">🔨 Smash Human!</button>
+
+    <script>
+        // Same two public brokers as the display page. Every tap goes to both;
+        // the display uses whichever copy arrives first.
+        const BROKERS = [
+            'wss://broker.emqx.io:8084/mqtt',
+            'wss://broker.hivemq.com:8884/mqtt'
+        ];
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const roomId = urlParams.get('room');
+        const statusEl = document.getElementById('status');
+        const latencyEl = document.getElementById('latency');
+        let clients = [];
+        const pending = new Map();   // message id -> time sent, for the delay readout
+
+        function newId() {
+            return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        }
+
+        function updateStatus() {
+            const up = clients.filter(c => c.connected).length;
+            if (up > 0) {
+                statusEl.innerText = '🟢 Connected! Tap buttons below to smash live!';
+                statusEl.style.color = '#2ecc71';
+            } else {
+                statusEl.innerText = '🔴 Reconnecting...';
+                statusEl.style.color = '#e74c3c';
+            }
+        }
+
+        if (roomId && typeof mqtt !== 'undefined') {
+            document.getElementById('room-info').innerText = 'Room: ' + roomId;
+            const topic = 'smash_game/' + roomId;
+
+            clients = BROKERS.map(url => {
+                const client = mqtt.connect(url, { keepalive: 20, reconnectPeriod: 1000, connectTimeout: 5000 });
+                client.on('connect', () => { client.subscribe(topic, { qos: 0 }); updateStatus(); });
+                client.on('close', updateStatus);
+                client.on('offline', updateStatus);
+                // We also receive our own taps back; the first echo shows the round-trip delay.
+                client.on('message', (t, payload) => {
+                    try {
+                        const data = JSON.parse(payload.toString());
+                        if (pending.has(data.id)) {
+                            const ms = Math.round(performance.now() - pending.get(data.id));
+                            pending.delete(data.id);
+                            latencyEl.innerText = 'Delay: ' + ms + ' ms';
+                        }
+                    } catch (e) { }
+                });
+                return client;
+            });
+        } else if (!roomId) {
+            statusEl.innerText = '❌ Error: No room code found. Scan QR code again.';
+            statusEl.style.color = '#e74c3c';
+        } else {
+            statusEl.innerText = '🔴 Could not load. Check your connection and rescan.';
+            statusEl.style.color = '#e74c3c';
+        }
+
+        function sendSmash(action) {
+            const id = newId();
+            const msg = JSON.stringify({ action: action, id: id });
+            let sent = false;
+            clients.forEach(c => {
+                if (c.connected) { c.publish('smash_game/' + roomId, msg, { qos: 0 }); sent = true; }
+            });
+            if (sent) {
+                pending.set(id, performance.now());
+                if (pending.size > 200) pending.delete(pending.keys().next().value);
+                if (navigator.vibrate) navigator.vibrate(15);   // instant feedback on Android
+            }
+        }
+
+        function bindButton(id, action) {
+            const btn = document.getElementById(id);
+            let fired = false;
+            btn.addEventListener('pointerdown', (e) => {
+                e.preventDefault();
+                fired = true;
+                sendSmash(action);
+            });
+            btn.addEventListener('click', (e) => {
+                if (!fired) sendSmash(action);
+                fired = false;
+            });
+        }
+
+        bindButton('btnA', 'smashA');
+        bindButton('btnB', 'smashB');
+    </script>
+</body>
+
+</html>

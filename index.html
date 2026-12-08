@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Kingfisher vs. Human Smash</title>
+    <script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            text-align: center;
+            background: #f0f4f8;
+            margin: 0;
+            padding: 20px;
+        }
+
+        h2 {
+            color: #2c3e50;
+            margin-bottom: 5px;
+            font-size: 28px;
+        }
+
+        #status {
+            font-weight: bold;
+            color: #e67e22;
+            margin-bottom: 10px;
+            font-size: 16px;
+        }
+
+        #qrcode-container {
+            display: inline-block;
+            padding: 12px;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08);
+            margin: 10px auto 20px auto;
+            min-width: 140px;
+            min-height: 140px;
+        }
+
+        #qrcode-container img,
+        #qrcode-container canvas {
+            display: block;
+            margin: 0 auto;
+        }
+
+        .layout {
+            display: flex;
+            justify-content: center;
+            gap: 40px;
+        }
+
+        .card {
+            background: white;
+            padding: 20px;
+            border-radius: 16px;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.1);
+            width: 220px;
+        }
+
+        .counter {
+            font-size: 48px;
+            font-weight: bold;
+            color: #2c3e50;
+            margin-bottom: 10px;
+        }
+
+        .character-title {
+            font-size: 22px;
+            font-weight: bold;
+            color: #34495e;
+            margin: 10px 0 5px 0;
+        }
+
+        .stage {
+            position: relative;
+            height: 160px;
+            display: flex;
+            justify-content: center;
+            align-items: flex-end;
+        }
+
+        .character-img {
+            width: 110px;
+            height: 110px;
+            object-fit: contain;
+            transition: transform 0.1s ease-in-out;
+        }
+
+        .hammer {
+            position: absolute;
+            top: 0;
+            right: 15px;
+            font-size: 55px;
+            transform-origin: bottom right;
+            transform: rotate(-30deg);
+            transition: transform 0.1s;
+        }
+
+        .smash .hammer {
+            transform: rotate(45deg) translateY(35px);
+        }
+
+        .smash .character-img {
+            transform: scaleY(0.55) translateY(20px) scaleX(1.15);
+            filter: brightness(0.85);
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>Scan with Phone to Smash!</h2>
+    <div id="status">Connecting...</div>
+
+    <div id="qrcode-container">
+        <div id="qrcode"></div>
+    </div>
+
+    <div class="layout">
+        <!-- Kingfisher Card -->
+        <div class="card" id="cardA">
+            <div class="counter" id="countA">0</div>
+            <div class="character-title">Kingfisher</div>
+            <div class="stage">
+                <div class="hammer">🔨</div>
+                <img class="character-img" src="kingfisher-v2.png" alt="Kingfisher">
+            </div>
+        </div>
+
+        <!-- Human Card -->
+        <div class="card" id="cardB">
+            <div class="counter" id="countB">0</div>
+            <div class="character-title">Human</div>
+            <div class="stage">
+                <div class="hammer">🔨</div>
+                <img class="character-img" src="cartoon_person-v2.png" alt="Human">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Two free public brokers. The controller sends every tap to both,
+        // and whichever delivers it first wins (duplicates are ignored).
+        const BROKERS = [
+            'wss://broker.emqx.io:8084/mqtt',
+            'wss://broker.hivemq.com:8884/mqtt'
+        ];
+
+        const counts = { A: 0, B: 0 };
+        const timers = { A: null, B: null };
+        const seen = new Set();          // message ids already handled
+
+        // One shared AudioContext (creating a new one per hit is slow and
+        // browsers cap how many can exist). Browsers only allow sound after
+        // a click, so click the page once before presenting.
+        let audioCtx = null;
+        function getAudio() {
+            if (!audioCtx) {
+                try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { }
+            }
+            return audioCtx;
+        }
+        document.addEventListener('pointerdown', () => {
+            const ctx = getAudio();
+            if (ctx && ctx.state === 'suspended') ctx.resume();
+        });
+
+        function playSmashSound() {
+            const audioCtx = getAudio();
+            if (!audioCtx || audioCtx.state !== 'running') return;
+            try {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(160, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(30, audioCtx.currentTime + 0.15);
+                gain.gain.setValueAtTime(1, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.15);
+            } catch (e) { }
+        }
+
+        function triggerSmash(target) {
+            // Update the number first, before anything else
+            counts[target]++;
+            document.getElementById(`count${target}`).textContent = counts[target];
+
+            // Restart the smash animation even if the previous one is still running
+            const card = document.getElementById(`card${target}`);
+            card.classList.remove('smash');
+            void card.offsetWidth;
+            card.classList.add('smash');
+            clearTimeout(timers[target]);
+            timers[target] = setTimeout(() => card.classList.remove('smash'), 200);
+
+            playSmashSound();
+        }
+
+        function handleMessage(payload) {
+            let data;
+            try { data = JSON.parse(payload.toString()); } catch (e) { return; }
+            if (data.id) {
+                if (seen.has(data.id)) return;       // already got this tap from the other broker
+                seen.add(data.id);
+                if (seen.size > 5000) seen.delete(seen.values().next().value);
+            }
+            if (data.action === 'smashA') triggerSmash('A');
+            if (data.action === 'smashB') triggerSmash('B');
+        }
+
+        window.onload = function () {
+            const roomId = 'room_' + Math.random().toString(36).substring(2, 8);
+
+            let loc = window.location;
+            let baseUrl = loc.protocol + '//' + loc.host + loc.pathname;
+            baseUrl = baseUrl.replace(/index\.html$/, '');
+            if (!baseUrl.endsWith('/')) baseUrl += '/';
+            const controllerUrl = baseUrl + 'controller.html?room=' + roomId;
+
+            const qrDiv = document.getElementById("qrcode");
+
+            let qrSuccess = false;
+            if (typeof QRCode !== 'undefined') {
+                try {
+                    new QRCode(qrDiv, { text: controllerUrl, width: 140, height: 140 });
+                    qrSuccess = true;
+                } catch (e) { }
+            }
+
+            if (!qrSuccess) {
+                qrDiv.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(controllerUrl)}" alt="QR Code" width="140" height="140" onerror="this.onerror=null;this.src='https://quickchart.io/qr?text=${encodeURIComponent(controllerUrl)}&size=140';">`;
+            }
+
+            const statusEl = document.getElementById('status');
+            if (typeof mqtt === 'undefined') {
+                statusEl.innerText = '🔴 Could not load MQTT library. Refresh page.';
+                statusEl.style.color = '#e74c3c';
+                return;
+            }
+
+            const topic = 'smash_game/' + roomId;
+            const clients = BROKERS.map(url => {
+                const client = mqtt.connect(url, { keepalive: 20, reconnectPeriod: 1000, connectTimeout: 5000 });
+                client.on('connect', () => { client.subscribe(topic, { qos: 0 }); updateStatus(); });
+                client.on('close', updateStatus);
+                client.on('offline', updateStatus);
+                client.on('message', (t, payload) => handleMessage(payload));
+                return client;
+            });
+
+            function updateStatus() {
+                const up = clients.filter(c => c.connected).length;
+                if (up > 0) {
+                    statusEl.innerText = `🟢 Connected (${up}/${clients.length} servers). Click once to enable sound.`;
+                    statusEl.style.color = '#27ae60';
+                } else {
+                    statusEl.innerText = '🔴 Reconnecting...';
+                    statusEl.style.color = '#e74c3c';
+                }
+            }
+        };
+    </script>
+</body>
+
+</html>
